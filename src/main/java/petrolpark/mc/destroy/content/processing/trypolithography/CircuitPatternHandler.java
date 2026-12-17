@@ -53,9 +53,13 @@ public class CircuitPatternHandler extends SavedData {
     }
 
     public Integer getPattern(ResourceLocation location) {
-        if (!GENERATED_PATTERNS.containsKey(location) && !PATTERN_GENERATORS.containsKey(location)) {
-            throw new IllegalStateException("No such circuit pattern " + location.toString());
-        }
+        Integer pattern = getPatternIfPresent(location);
+        if (pattern == null) throw new IllegalStateException("No such circuit pattern " + location);
+        return pattern;
+    }
+
+    /** Recipe validation can run before the generators or the world's saved patterns are available. */
+    public Integer getPatternIfPresent(ResourceLocation location) {
         return GENERATED_PATTERNS.computeIfAbsent(location, rl -> {
             CircuitPatternGenerator gen = PATTERN_GENERATORS.get(rl);
             if (gen == null) return null;

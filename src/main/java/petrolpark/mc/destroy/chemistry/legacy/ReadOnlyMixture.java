@@ -15,6 +15,7 @@ import net.createmod.catnip.nbt.NBTHelper;
 import net.minecraft.ChatFormatting;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 
 import petrolpark.mc.destroy.Destroy;
@@ -100,7 +101,9 @@ public class ReadOnlyMixture {
                 moleculeTag.putString("Molecule", entry.getKey().getFullID());
                 moleculeTag.putFloat("Concentration", entry.getValue());
                 float gaseous = states.get(entry.getKey());
-                if (gaseous != 1f && gaseous != 0f) moleculeTag.putFloat("Gaseous", states.get(entry.getKey()));
+                // At a boiling point either phase can be pure. Store any departure from the inferred phase.
+                float inferred = entry.getKey().getBoilingPoint() < temperature ? 1f : 0f;
+                if (gaseous != inferred) moleculeTag.putFloat("Gaseous", gaseous);
                 return moleculeTag;
             }));
         return compound;
@@ -122,13 +125,21 @@ public class ReadOnlyMixture {
             CompoundTag moleculeTag = (CompoundTag) tag;
             LegacySpecies molecule = LegacySpecies.getMolecule(moleculeTag.getString("Molecule"));
             mixture.addMolecule(molecule, moleculeTag.getFloat("Concentration"));
-            float state = moleculeTag.getFloat("Gaseous");
-            if (state != 0f && state != 1f) mixture.boiling = true;
-            mixture.states.put(molecule, state);
+            mixture.readPhase(molecule, moleculeTag);
         });
         mixture.updateName();
         mixture.updateColor();
         return mixture;
+    }
+
+    /** A missing phase uses the boiling-point default assigned when the molecule was added. */
+    protected void readPhase(LegacySpecies molecule, CompoundTag tag) {
+        if (!contents.containsKey(molecule) || !tag.contains("Gaseous", Tag.TAG_FLOAT)) return;
+        float state = tag.getFloat("Gaseous");
+        if (!Float.isFinite(state)) return;
+        state = Math.clamp(state, 0f, 1f);
+        states.put(molecule, state);
+        if (state > 0f && state < 1f) boiling = true;
     }
 
     /** The display name of this Mixture. Lazily computed on first access.*/

@@ -18,7 +18,6 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
@@ -35,11 +34,7 @@ import petrolpark.mc.destroy.DestroyVoxelShapes;
 /**
  * The Centrifuge block — kinetic block that spins a Y-axis cog to separate a fluid mixture into a
  * "dense" output (sent out one horizontal face — {@link #DENSE_OUTPUT_FACE}) + a "light" output
- * (sent out the opposite face). Flat 4-voxel-tall slab ({@link DestroyVoxelShapes#CENTRIFUGE}).
- *
- * <p>Blockstate: {@link #DENSE_OUTPUT_FACE} {@link DirectionProperty} (HORIZONTAL_FACING shared).
- * Default WEST. Auto-rotation via {@link CentrifugeBlockEntity#attemptRotation(boolean)};
- * the auto-orientation logic lives in the block entity.</p>
+ * (sent out the bottom). Existing pipes can guide placement. Subsequent rotations are manual.
 */
 public class CentrifugeBlock extends KineticBlock implements IBE<CentrifugeBlockEntity>, ICogWheel {
 
@@ -75,12 +70,6 @@ public class CentrifugeBlock extends KineticBlock implements IBE<CentrifugeBlock
     }
 
     @Override
-    public void onNeighborChange(BlockState state, LevelReader level, BlockPos pos, BlockPos neighbor) {
-        withBlockEntityDo(level, pos, be -> be.attemptRotation(false));
-        super.onNeighborChange(state, level, pos, neighbor);
-    }
-
-    @Override
     protected void createBlockStateDefinition(Builder<Block, BlockState> builder) {
         builder.add(DENSE_OUTPUT_FACE);
         super.createBlockStateDefinition(builder);
@@ -93,16 +82,11 @@ public class CentrifugeBlock extends KineticBlock implements IBE<CentrifugeBlock
 
     @Override
     public InteractionResult onWrenched(BlockState state, UseOnContext context) {
-        if (!context.getLevel().isClientSide()) {
-            CentrifugeBlockEntity be = getBlockEntity(context.getLevel(), context.getClickedPos());
-            if (be == null) return InteractionResult.PASS;
-            if (be.attemptRotation(true)) {
-                IWrenchable.playRotateSound(context.getLevel(), context.getClickedPos());
-                updateAfterWrenched(state, context);
-                return InteractionResult.SUCCESS;
-            }
-        }
-        return InteractionResult.PASS;
+        if (context.getLevel().isClientSide()) return InteractionResult.SUCCESS;
+        CentrifugeBlockEntity be = getBlockEntity(context.getLevel(), context.getClickedPos());
+        if (be == null || !be.attemptRotation(true)) return InteractionResult.PASS;
+        IWrenchable.playRotateSound(context.getLevel(), context.getClickedPos());
+        return InteractionResult.SUCCESS;
     }
 
     @Override

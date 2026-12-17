@@ -10,7 +10,6 @@ import com.simibubi.create.AllFluids;
 import com.simibubi.create.content.fluids.FluidFX;
 import com.simibubi.create.content.fluids.FluidTransportBehaviour;
 import com.simibubi.create.content.fluids.pipes.FluidPipeBlock;
-import com.simibubi.create.content.fluids.pipes.GlassFluidPipeBlock;
 import com.simibubi.create.content.fluids.potion.PotionFluid.BottleType;
 import com.simibubi.create.content.kinetics.base.KineticBlockEntity;
 import com.simibubi.create.foundation.blockEntity.behaviour.BehaviourType;
@@ -38,8 +37,7 @@ import net.minecraft.world.item.alchemy.Potion;
 import net.minecraft.world.item.alchemy.PotionContents;
 import net.minecraft.world.item.crafting.Recipe;
 import net.minecraft.world.item.crafting.RecipeHolder;
-import net.minecraft.world.level.block.RotatedPillarBlock;
-import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
@@ -113,8 +111,6 @@ public class CentrifugeBlockEntity extends KineticBlockEntity implements IHaveLa
     protected DestroyAdvancementBehaviour advancementBehaviour;
     protected PollutingBehaviour pollutingBehaviour;
 
-    private Direction denseOutputTankFace;
-
     public int timer;
     private CentrifugationRecipe lastRecipe;
 
@@ -122,7 +118,6 @@ public class CentrifugeBlockEntity extends KineticBlockEntity implements IHaveLa
 
     public CentrifugeBlockEntity(BlockEntityType<?> typeIn, BlockPos pos, BlockState state) {
         super(typeIn, pos, state);
-        denseOutputTankFace = state.getValue(CentrifugeBlock.DENSE_OUTPUT_FACE);
         pondering = false;
     }
 
@@ -160,31 +155,23 @@ public class CentrifugeBlockEntity extends KineticBlockEntity implements IHaveLa
                 }
                 if (side == Direction.UP) return be.inputTank.getCapability();
                 if (side == Direction.DOWN) return be.lightOutputTank.getCapability();
-                if (side == be.denseOutputTankFace || be.pondering) return be.denseOutputTank.getCapability();
+                if (side == be.getBlockState().getValue(CentrifugeBlock.DENSE_OUTPUT_FACE) || be.pondering)
+                    return be.denseOutputTank.getCapability();
                 return null;
             });
     }
 
-    /**
- * Attempts to rotate the Centrifuge so that its DENSE_OUTPUT_FACE points to a new face which
- * also has a Pipe. If no Pipe is available, just rotates it anyway.
- *
- * @param shouldSwitch Whether the rotation should prioritise switching faces or staying on the current face
- * @return Whether the Centrifuge was rotated
-*/
+    /** A wrench advances exactly one face, even when only one pipe is present. */
     public boolean attemptRotation(boolean shouldSwitch) {
-        if (!hasLevel()) return false;
-        Direction newFace = refreshDirection(
-            this,
-            shouldSwitch ? denseOutputTankFace.getClockWise() : denseOutputTankFace,
-            getDenseOutputTank(),
-            true);
-        if (getLevel().setBlock(getBlockPos(), getBlockState().setValue(CentrifugeBlock.DENSE_OUTPUT_FACE, newFace), 6)) {
-            denseOutputTankFace = getBlockState().getValue(CentrifugeBlock.DENSE_OUTPUT_FACE);
-            notifyUpdate();
-            return true;
-        }
-        return false;
+        if (!hasLevel() || (level.isClientSide() && !pondering)) return false;
+        Direction face = getBlockState().getValue(CentrifugeBlock.DENSE_OUTPUT_FACE);
+        Direction next = shouldSwitch ? face.getClockWise() : findOutputFace(face);
+        if (next == face) return false;
+        BlockState rotated = getBlockState().setValue(CentrifugeBlock.DENSE_OUTPUT_FACE, next);
+        if (!level.setBlock(worldPosition, rotated, Block.UPDATE_ALL)) return false;
+        level.invalidateCapabilities(worldPosition);
+        notifyUpdate();
+        return true;
     }
 
     @Override
@@ -280,7 +267,6 @@ public class CentrifugeBlockEntity extends KineticBlockEntity implements IHaveLa
         timer = compound.getInt("Timer");
         // GeniusFluidTankBehaviour auto-handles tank persistence via super.read (behaviours chain)
         super.read(compound, registries, clientPacket);
-        denseOutputTankFace = getBlockState().getValue(CentrifugeBlock.DENSE_OUTPUT_FACE);
     }
 
     @Override
@@ -307,12 +293,7 @@ public class CentrifugeBlockEntity extends KineticBlockEntity implements IHaveLa
 
     public void process() {
         if (lastRecipe == null) {
-            // Mixture-fluid centrifugation: mass-weighted phase-separation algorithm.
-            // Splits gas/liquid phases
-            // via LegacyMixture.separatePhases, then sorts molecules by density + splits them
-            // into dense/light halves keeping ion-pairs balanced (cations + anions must move
-            // together to preserve charge neutrality in each output mixture).
-            // stack.getOrDefault(DestroyDataComponents.MIXTURE, new CompoundTag()).
+            // Separate by phase density, keeping paired ions together in each output.
             if (!DestroyFluids.isMixture(getInputTank().getFluid())) return;
 
             LegacyMixture mixture = LegacyMixture.readNBT(
@@ -327,6 +308,8 @@ public class CentrifugeBlockEntity extends KineticBlockEntity implements IHaveLa
                 getDenseOutputTank().getSpace() * 2,
                 getLightOutputTank().getSpace() * 2
             }).min().getAsInt();
+            // Both outputs hold whole millibuckets. Leave an odd remainder in the input.
+            amount -= amount % 2;
             if (amount == 0) return;
             float totalVolume = amount / 1000f;
 
@@ -335,44 +318,38 @@ public class CentrifugeBlockEntity extends KineticBlockEntity implements IHaveLa
             Map<Pair<LegacySpecies, Boolean>, Float> phasedMoleculesMolesInLightMixture = new HashMap<>();
             Map<Pair<LegacySpecies, Boolean>, Float> phasedMoleculesMolesInDenseMixture = new HashMap<>();
 
-            LegacyMixture.Phases phases = mixture.separatePhases(totalVolume);
-            float liquidVolume = (float)(double) phases.liquidVolume();
-            float gasVolume = totalVolume - liquidVolume;
-            LegacyMixture gasMixture = phases.gasMixture();
-            gasMixture.scale(gasVolume);
-            LegacyMixture liquidMixture = phases.liquidMixture();
-
-            for (LegacySpecies molecule : liquidMixture.getContents(false)) {
-                Pair<LegacySpecies, Boolean> phasedMolecule = Pair.of(molecule, false);
-                float moles = liquidMixture.getConcentrationOf(molecule) * liquidVolume;
-                phasedMoleculesRemainingVolumes.put(phasedMolecule, moles / molecule.getPureConcentration());
-                phasedMoleculesRemainingMoles.put(phasedMolecule, moles);
+            // Measure moles before allocating headspace. Liquid volume can reach or slightly
+            // exceed the rounded stack volume, so gas concentration alone cannot recover them.
+            double liquidVolume = 0d;
+            double gasMoles = 0d;
+            for (LegacySpecies molecule : mixture.getContents(false)) {
+                float moles = mixture.getConcentrationOf(molecule) * totalVolume;
+                float fraction = mixture.getState(molecule);
+                float liquid = moles * (1f - fraction);
+                float gas = moles * fraction;
+                if (liquid > 0f) {
+                    var key = Pair.of(molecule, false);
+                    float volume = liquid / molecule.getPureConcentration();
+                    phasedMoleculesRemainingMoles.put(key, liquid);
+                    phasedMoleculesRemainingVolumes.put(key, volume);
+                    liquidVolume += volume;
+                }
+                if (gas > 0f) {
+                    phasedMoleculesRemainingMoles.put(Pair.of(molecule, true), gas);
+                    gasMoles += gas;
+                }
+            }
+            double headspace = Math.max(0d, totalVolume - liquidVolume);
+            for (var entry : phasedMoleculesRemainingMoles.entrySet()) {
+                if (entry.getKey().getSecond()) {
+                    phasedMoleculesRemainingVolumes.put(entry.getKey(), (float) (headspace * entry.getValue() / gasMoles));
+                }
             }
 
-            float totalGasConcentration = gasMixture.getTotalConcentration();
-            for (LegacySpecies molecule : gasMixture.getContents(false)) {
-                Pair<LegacySpecies, Boolean> phasedMolecule = Pair.of(molecule, true);
-                float moles = gasMixture.getConcentrationOf(molecule) * gasVolume;
-                phasedMoleculesRemainingVolumes.put(phasedMolecule, totalGasConcentration == 0f ? 0f : moles / totalGasConcentration);
-                phasedMoleculesRemainingMoles.put(phasedMolecule, moles);
-            }
-
-            // Sort molecules by phase density (heaviest sinks first to the dense output tank).
-            //
-            // The naive {@code mixture.getConcentrationOf(m) * m.getMass() / remainingVolume}
-            // key is wrong for molecules that exist in both phases: the conc factor is the
-            // mixture-wide value (large) while {@code remainingVolume} for the gas pair is
-            // the tiny separated gas volume → the ratio explodes and a trace gas fraction
-            // outranks every liquid as "densest", landing in the dense output tank. Fix by
-            // ranking by actual per-phase density:
-            //   - liquid: pure species density (= mass × pureConcentration), e.g. 1141 g/L for O₂
-            //   - gas:    post-separation gas-mixture density of that species (per-litre)
-            // For a 77 K O₂/N₂ mix, this puts liquid O₂ (1141) > liquid N₂ (808) >>
-            // gas N₂ (~7 g/L) — gas drops into the light tank where it belongs.
             List<Pair<LegacySpecies, Boolean>> orderedPhasedMolecules = new ArrayList<>(phasedMoleculesRemainingVolumes.keySet());
-            final LegacyMixture gasMixtureForSort = gasMixture;
-            orderedPhasedMolecules.sort((p1, p2) -> Float.compare(
-                phaseDensity(p2, gasMixtureForSort), phaseDensity(p1, gasMixtureForSort)));
+            orderedPhasedMolecules.sort((p1, p2) -> Double.compare(
+                phaseDensity(p2, phasedMoleculesRemainingMoles.get(p2), headspace),
+                phaseDensity(p1, phasedMoleculesRemainingMoles.get(p1), headspace)));
 
             float volumeOfDenseMixture = 0f;
 
@@ -384,7 +361,7 @@ public class CentrifugeBlockEntity extends KineticBlockEntity implements IHaveLa
                 if (molecule.getCharge() == 0) {
                     // Neutral molecule: just split by available dense-mixture volume
                     float volume = phasedMoleculesRemainingVolumes.get(phasedMolecule);
-                    float volumeInDenseMixture = Math.min(volume, (totalVolume / 2f) - volumeOfDenseMixture);
+                    float volumeInDenseMixture = Math.min(volume, Math.max(0f, totalVolume / 2f - volumeOfDenseMixture));
                     float proportionInDenseMixture = volume == 0f ? 0f : volumeInDenseMixture / volume;
 
                     phasedMoleculesMolesInDenseMixture.put(phasedMolecule, moles * proportionInDenseMixture);
@@ -442,7 +419,7 @@ public class CentrifugeBlockEntity extends KineticBlockEntity implements IHaveLa
                         }
 
                         float combinationVolume = volumeOfMoleculeUsed + volumeOfCounterionUsed;
-                        float combinedVolumeInDenseMixture = Math.min(combinationVolume, (totalVolume / 2f) - volumeOfDenseMixture);
+                        float combinedVolumeInDenseMixture = Math.min(combinationVolume, Math.max(0f, totalVolume / 2f - volumeOfDenseMixture));
                         float proportionInDenseMixture = combinationVolume == 0f ? 0f : combinedVolumeInDenseMixture / combinationVolume;
 
                         phasedMoleculesMolesInDenseMixture.merge(phasedMolecule, molesOfMoleculeUsed * proportionInDenseMixture, Float::sum);
@@ -535,20 +512,10 @@ public class CentrifugeBlockEntity extends KineticBlockEntity implements IHaveLa
         return Pair.of(null, null);
     }
 
-    /** Phase-aware density (g/L) for the centrifuge sort key — see comment on the sort call. */
-    private static float phaseDensity(Pair<LegacySpecies, Boolean> phasedMolecule, LegacyMixture gasMixture) {
-        LegacySpecies m = phasedMolecule.getFirst();
-        boolean isGas = phasedMolecule.getSecond();
-        if (isGas) {
-            // Per-litre gas density after phase separation. gasMixture's concentrations
-            // have already been rescaled to the actual gas volume by the {@code gasMixture.scale}
-            // call up in process(), so this is the real cold-gas mass density.
-            return gasMixture.getConcentrationOf(m) * m.getMass();
-        }
-        // Pure-liquid density (mass × pureConcentration) — independent of how much of the
-        // species is present, which is what the original sort key would have collapsed to
-        // after the algebra for a single-phase liquid. Stable and physically meaningful.
-        return m.getDensity();
+    private static double phaseDensity(Pair<LegacySpecies, Boolean> phase, float moles, double headspace) {
+        LegacySpecies molecule = phase.getFirst();
+        if (!phase.getSecond()) return molecule.getDensity();
+        return headspace > 0d ? moles * molecule.getMass() / headspace : 0d;
     }
 
     public void spawnParticles() {
@@ -620,42 +587,18 @@ public class CentrifugeBlockEntity extends KineticBlockEntity implements IHaveLa
         return false;
     }
 
-    /**
-
- * Loops through horizontal directions starting from {@code currentDirection}, prioritizing it,
- * to find a direction that can pull/push to an adjacent pipe/tank.
-*/
-    private static Direction refreshDirection(CentrifugeBlockEntity be, Direction currentDirection, FluidTank tank, boolean output) {
-        if (!be.hasLevel() || currentDirection.getAxis() == Axis.Y) {
-            return Direction.NORTH;
+    private Direction findOutputFace(Direction current) {
+        Direction side = current;
+        for (int i = 0; i < 4; i++, side = side.getClockWise()) {
+            BlockPos pos = worldPosition.relative(side);
+            BlockState state = level.getBlockState(pos);
+            if (FluidPipeBlock.isPipe(state)) return side;
+            FluidTransportBehaviour transport = BlockEntityBehaviour.get(level, pos, FluidTransportBehaviour.TYPE);
+            if (transport != null && transport.canHaveFlowToward(state, side.getOpposite())
+                && transport.canPullFluidFrom(getDenseOutputTank().getFluid(), state, side.getOpposite())) return side;
         }
-        Direction direction = currentDirection;
-        for (int i = 0; i < 4; i++) {
-            BlockEntity adjacentBE = be.getLevel().getBlockEntity(be.getBlockPos().relative(direction));
-            BlockState adjacentState = be.getLevel().getBlockState(be.getBlockPos().relative(direction));
-            if (adjacentBE != null) {
-                FluidTransportBehaviour transport = BlockEntityBehaviour.get(adjacentBE, FluidTransportBehaviour.TYPE);
-                if (transport != null) {
-                    if (output && transport.canPullFluidFrom(tank.getFluid(), adjacentState, direction.getOpposite())) {
-                        return direction;
-                    } else if (!output && transport.canHaveFlowToward(adjacentState, direction.getOpposite())) {
-                        return direction;
-                    } else if (FluidPipeBlock.isPipe(adjacentState)
-                        || (adjacentState.getBlock() instanceof GlassFluidPipeBlock
-                            && direction.getAxis() != adjacentState.getValue(RotatedPillarBlock.AXIS))) {
-                        return direction;
-                    }
-                }
-            }
-            direction = direction.getClockWise();
-        }
-        return currentDirection;
+        return current;
     }
-
-    // Keep unused variable alive for future PotionContents integration (silences IDE warning
-    // without deleting the import tree for when the TODO is tackled)
-    @SuppressWarnings("unused")
-    private static final Object UNUSED_SENTINEL_FOR_POTION_SEPARATION = new ArrayList<>();
 
     /**
  * DisplayLink source — reads one of the Centrifuge's 3 tanks (input, dense output, light

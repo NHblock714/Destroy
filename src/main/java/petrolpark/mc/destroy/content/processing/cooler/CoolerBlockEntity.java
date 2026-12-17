@@ -134,6 +134,21 @@ public class CoolerBlockEntity extends SmartBlockEntity implements IHaveGoggleIn
     }
 
     @Override
+    public void initialize() {
+        super.initialize();
+        if (level == null || level.isClientSide() || isVirtual() || level.getBlockEntity(worldPosition) != this) return;
+        // Contraptions restore the timer after placing the block.
+        if (coolingTicks > 0) {
+            setColdnessOfBlock(ColdnessLevel.FROSTING);
+            if (coolingTicks >= getMaxCoolingTicks()) tank.forbidInsertion();
+        } else if (getColdnessFromBlock() == ColdnessLevel.FROSTING) {
+            setColdnessOfBlock(ColdnessLevel.IDLE);
+        } else {
+            updateHeatLevel(getColdnessFromBlock());
+        }
+    }
+
+    @Override
     public void tick() {
         super.tick();
         if (!hasLevel()) return;
@@ -183,24 +198,14 @@ public class CoolerBlockEntity extends SmartBlockEntity implements IHaveGoggleIn
         return headAngle;
     }
 
-    /**
- * Trick the game into thinking this is a Blaze Burner with FROSTING heat level. The FROSTING
- * enum value is injected into Create's HeatLevel via {@link petrolpark.mc.destroy.mixin.compat.create.HeatLevelMixin}
- *. {@code HeatLevel.valueOf("FROSTING")} resolves at
- * runtime after the mixin applies at class-load; using {@code valueOf} rather than a direct
- * field reference keeps the code compilable without a bytecode-produced enum constant.
-*/
+    /** Update the visual state and the heat level read by Vats and Basins in one neighbour update. */
     public void updateHeatLevel(ColdnessLevel coldnessLevel) {
-        if (!hasLevel()) return;
-        // A virtual (contraption) BE must not setBlockAndUpdate at its worldPosition: that pos is
-        // the original anchor, left as air once the Bearing captured this BE, and writing there
-        // resurrects a phantom Cooler with the FROSTING heat level. The Vat below reads that as
-        // the Cooler still being present, keeps cooling, and condenses liquid air.
-        if (isVirtual()) return;
+        if (level == null || level.isClientSide() || isVirtual() || level.getBlockEntity(worldPosition) != this) return;
         HeatLevel targetHeat = coldnessLevel == ColdnessLevel.FROSTING
             ? HeatLevel.valueOf("FROSTING")
             : HeatLevel.NONE;
-        BlockState newState = getBlockState().setValue(BlazeBurnerBlock.HEAT_LEVEL, targetHeat);
+        BlockState newState = getBlockState().setValue(CoolerBlock.COLD_LEVEL, coldnessLevel)
+            .setValue(BlazeBurnerBlock.HEAT_LEVEL, targetHeat);
         if (!newState.equals(getBlockState())) {
             getLevel().setBlockAndUpdate(getBlockPos(), newState);
         }
@@ -271,11 +276,6 @@ public class CoolerBlockEntity extends SmartBlockEntity implements IHaveGoggleIn
     }
 
     public void setColdnessOfBlock(ColdnessLevel coldnessLevel) {
-        if (!hasLevel()) return;
-        // same virtual-mode guard as updateHeatLevel.
-        if (isVirtual()) return;
-        getLevel().setBlockAndUpdate(getBlockPos(),
-            getBlockState().setValue(CoolerBlock.COLD_LEVEL, coldnessLevel));
         updateHeatLevel(coldnessLevel);
     }
 

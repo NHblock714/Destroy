@@ -215,6 +215,16 @@ public class VatSideBlockEntity extends CopycatBlockEntity
         }
     }
 
+    @Override
+    public void lazyTick() {
+        super.lazyTick();
+        if (direction != Direction.DOWN || level == null || level.isClientSide() || isVirtual()) return;
+        // Moving a heat source can suppress the neighbour update at either end of its travel.
+        BlockPos below = worldPosition.below();
+        if (IVatHeaterBlock.getHeatingPower(level, below, Direction.UP) != oldPower)
+            setPowerFromAdjacentBlock(below);
+    }
+
     /** Falls back to super if no controller yet.
 */
     @Override

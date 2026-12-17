@@ -148,13 +148,7 @@ public class LegacyMixture extends ReadOnlyMixture {
                 return;
             }
             mixture.internalAddMolecule(molecule, moleculeTag.getFloat("Concentration"), false);
-            if (moleculeTag.contains("Gaseous", Tag.TAG_FLOAT)) {
-                float state = moleculeTag.getFloat("Gaseous");
-                mixture.states.put(molecule, state);
-                if (state != 0f && state != 1f) mixture.boiling = true;
-            } else {
-                mixture.states.put(molecule, molecule.getBoilingPoint() < mixture.temperature ? 1f : 0f);
-            }
+            mixture.readPhase(molecule, moleculeTag);
         });
 
         mixture.equilibrium = compound.getBoolean("AtEquilibrium");
@@ -458,21 +452,23 @@ public class LegacyMixture extends ReadOnlyMixture {
 
                 temperatureChange = nextHigherBoilingPoint.getFirst() - temperature;
                 temperature += temperatureChange;
-                energyDensity -= temperatureChange * getVolumetricHeatCapacity();
+                // The temperature sum can round to the boiling point just before the energy reaches it.
+                energyDensity = Math.max(0f, energyDensity - temperatureChange * volumetricHeatCapacity);
 
                 LegacySpecies molecule = nextHigherBoilingPoint.getSecond();
                 float liquidConcentration = getConcentrationOf(molecule) * (1f - states.get(molecule));
                 float energyRequiredToFullyBoil = liquidConcentration * molecule.getLatentHeat();
 
-                if (energyDensity > energyRequiredToFullyBoil) {
+                if (energyDensity >= energyRequiredToFullyBoil) {
                     states.put(molecule, 1f);
                     updateNextBoilingPoints(true);
                     boiling = false;
                     heatInternal(energyDensity - energyRequiredToFullyBoil);
                 } else {
                     float boiled = energyDensity / (molecule.getLatentHeat() * getConcentrationOf(molecule));
-                    states.merge(molecule, boiled, (f1, f2) -> f1 + f2);
-                    boiling = true;
+                    float fraction = Math.clamp(states.get(molecule) + boiled, 0f, 1f);
+                    states.put(molecule, fraction);
+                    boiling = fraction > 0f && fraction < 1f;
                 }
 
                 equilibrium = false;
@@ -485,21 +481,22 @@ public class LegacyMixture extends ReadOnlyMixture {
 
                 temperatureChange = nextLowerBoilingPoint.getFirst() - temperature;
                 temperature += temperatureChange;
-                energyDensity -= temperatureChange * getVolumetricHeatCapacity();
+                energyDensity = Math.min(0f, energyDensity - temperatureChange * volumetricHeatCapacity);
 
                 LegacySpecies molecule = nextLowerBoilingPoint.getSecond();
                 float gasConcentration = getConcentrationOf(molecule) * states.get(molecule);
                 float energyReleasedWhenFullyCondensed = gasConcentration * molecule.getLatentHeat();
 
-                if (energyDensity < -energyReleasedWhenFullyCondensed) {
+                if (energyDensity <= -energyReleasedWhenFullyCondensed) {
                     states.put(molecule, 0f);
                     updateNextBoilingPoints(true);
                     boiling = false;
                     heatInternal(energyDensity + energyReleasedWhenFullyCondensed);
                 } else {
                     float condensed = -energyDensity / (molecule.getLatentHeat() * getConcentrationOf(molecule));
-                    states.merge(molecule, 1f - condensed, (f1, f2) -> f1 + f2 - 1f);
-                    boiling = true;
+                    float fraction = Math.clamp(states.get(molecule) - condensed, 0f, 1f);
+                    states.put(molecule, fraction);
+                    boiling = fraction > 0f && fraction < 1f;
                 }
 
                 equilibrium = false;

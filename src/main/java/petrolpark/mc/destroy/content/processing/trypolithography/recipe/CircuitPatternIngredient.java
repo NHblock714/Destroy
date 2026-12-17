@@ -55,23 +55,17 @@ public class CircuitPatternIngredient implements ICustomIngredient {
     @Override
     public boolean test(ItemStack stack) {
         if (!stack.getItem().equals(item)) return false;
-        Integer pattern = Destroy.CIRCUIT_PATTERN_HANDLER.getPattern(patternRL);
+        Integer pattern = Destroy.CIRCUIT_PATTERN_HANDLER.getPatternIfPresent(patternRL);
         if (pattern == null) return false;
         return pattern.intValue() == CircuitPatternItem.getPattern(stack);
     }
 
     @Override
     public Stream<ItemStack> getItems() {
-        Integer pattern;
-        try {
-            pattern = Destroy.CIRCUIT_PATTERN_HANDLER.getPattern(patternRL);
-        } catch (IllegalStateException ise) {
-            // Pattern not yet registered (e.g. JEI on client before server sync) — show no example.
-            return Stream.empty();
-        }
-        if (pattern == null) return Stream.empty();
+        // A missing example makes recipe validators discard this slot during the first reload.
         ItemStack stack = new ItemStack(item);
-        CircuitPatternItem.putPattern(stack, pattern.intValue());
+        Integer pattern = Destroy.CIRCUIT_PATTERN_HANDLER.getPatternIfPresent(patternRL);
+        if (pattern != null) CircuitPatternItem.putPattern(stack, pattern);
         return Stream.of(stack);
     }
 
